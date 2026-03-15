@@ -1,0 +1,999 @@
+#!/usr/bin/env bash
+# git-dojo — Interactive Git Practice
+# Based on Pro Git by Scott Chacon & Ben Straub (https://git-scm.com/book)
+# Usage: bash git-dojo
+
+set -uo pipefail
+
+# ── Colors ────────────────────────────────────────────────────────────────────
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+BLUE=$'\033[0;34m'
+MAGENTA=$'\033[0;35m'
+CYAN=$'\033[0;36m'
+WHITE=$'\033[1;37m'
+BOLD=$'\033[1m'
+DIM=$'\033[2m'
+RESET=$'\033[0m'
+
+# ── Game state ────────────────────────────────────────────────────────────────
+SCORE=0
+STREAK=0
+LEVEL=1
+CHALLENGES_DONE=0
+HINTS_USED=0
+
+TMPDIR_GAME=$(mktemp -d)
+trap 'rm -rf "$TMPDIR_GAME"' EXIT
+
+# ── UI helpers ────────────────────────────────────────────────────────────────
+clear_screen() { printf '\033[2J\033[H'; }
+
+center() {
+    local text="$1"
+    local width; width=$(tput cols 2>/dev/null || echo 80)
+    local plain; plain=$(printf '%s' "$text" | sed 's/\x1b\[[0-9;]*m//g')
+    local plen=${#plain}
+    local pad=$(( (width - plen) / 2 ))
+    (( pad < 0 )) && pad=0
+    printf "%${pad}s%s\n" "" "$text"
+}
+
+divider() {
+    local width; width=$(tput cols 2>/dev/null || echo 80)
+    printf "${DIM}"
+    printf '%0.s─' $(seq 1 "$width")
+    printf "${RESET}\n"
+}
+
+header() {
+    clear_screen
+    echo
+    center "${BOLD}${BLUE}⎇  GIT DOJO  ⎇${RESET}"
+    center "${DIM}Practice git. Master version control.${RESET}"
+    echo
+    divider
+    printf "  ${YELLOW}Score: ${WHITE}%-6d${RESET}  ${MAGENTA}Streak: ${WHITE}%-3d${RESET}  ${CYAN}Level: ${WHITE}%-2d${RESET}  ${GREEN}Done: ${WHITE}%d${RESET}\n" \
+        "$SCORE" "$STREAK" "$LEVEL" "$CHALLENGES_DONE"
+    divider
+    echo
+}
+
+press_enter() {
+    printf "\n  ${DIM}Press Enter to continue...${RESET}"
+    read -r
+}
+
+show_log() {
+    local arena="$1"
+    git -C "$arena" log --oneline --graph --all 2>/dev/null | head -12 | \
+        while IFS= read -r line; do printf "  ${DIM}%s${RESET}\n" "$line"; done
+}
+
+show_status() {
+    local arena="$1"
+    local out
+    out=$(git -C "$arena" status --short 2>/dev/null)
+    if [[ -n "$out" ]]; then
+        echo "$out" | while IFS= read -r line; do printf "  ${DIM}%s${RESET}\n" "$line"; done
+    else
+        printf "  ${DIM}(clean working tree)${RESET}\n"
+    fi
+}
+
+# ── Arena helpers ─────────────────────────────────────────────────────────────
+new_arena() {
+    local arena
+    arena="$TMPDIR_GAME/arena_$RANDOM"
+    mkdir -p "$arena"
+    git -C "$arena" init -q
+    git -C "$arena" config user.email "dojo@git.local"
+    git -C "$arena" config user.name "Git Dojo"
+    echo "$arena"
+}
+
+arena_commit() {
+    # arena_commit <arena> <file> <content> <message>
+    local arena="$1" file="$2" content="$3" msg="$4"
+    printf '%s' "$content" > "$arena/$file"
+    git -C "$arena" add "$file"
+    git -C "$arena" commit -q -m "$msg"
+}
+
+# ── Challenge engine ──────────────────────────────────────────────────────────
+# Args: title desc arena check_code hint answer points
+run_git_challenge() {
+    local title="$1"
+    local desc="$2"
+    local arena="$3"
+    local check_code="$4"
+    local hint="$5"
+    local answer="$6"
+    local points="${7:-10}"
+
+    header
+    printf "  ${BOLD}${WHITE}CHALLENGE: ${YELLOW}%s${RESET}\n\n" "$title"
+    while IFS= read -r line; do
+        printf "  %s\n" "$line"
+    done <<< "$(printf '%b' "$desc")"
+    echo
+    divider
+    printf "  ${CYAN}Repo state:${RESET}\n\n"
+    show_log "$arena"
+    echo
+    show_status "$arena"
+    echo
+    divider
+    printf "  ${DIM}[Points: %d]  h = hint   s = skip   Enter = open shell${RESET}\n" "$points"
+    echo
+    printf "  ${GREEN}▶  ${RESET}"
+
+    local choice hint_used=0
+    read -r choice
+
+    if [[ "$choice" == "s" ]]; then
+        printf "\n  ${YELLOW}Skipped.${RESET}\n"
+        STREAK=0
+        press_enter
+        return 1
+    fi
+
+    if [[ "$choice" == "h" ]]; then
+        printf "\n  ${YELLOW}Hint:${RESET} ${WHITE}%s${RESET}\n" "$hint"
+        HINTS_USED=$((HINTS_USED + 1))
+        hint_used=1
+        printf "\n  ${DIM}Press Enter to open shell...${RESET}"
+        read -r
+    fi
+
+    printf "\n  ${DIM}Arena: %s${RESET}\n" "$arena"
+    printf "  ${DIM}Run your git commands below. Type 'exit' when done.${RESET}\n\n"
+    (cd "$arena" && "$SHELL")
+
+    local passed=0
+    if (set +o pipefail; cd "$arena" && eval "$check_code") &>/dev/null; then
+        passed=1
+    fi
+
+    if (( passed )); then
+        local earned=$points
+        (( hint_used )) && earned=$(( points / 2 ))
+
+        SCORE=$(( SCORE + earned ))
+        STREAK=$(( STREAK + 1 ))
+        CHALLENGES_DONE=$(( CHALLENGES_DONE + 1 ))
+
+        header
+        printf "  ${GREEN}${BOLD}✓  CORRECT!${RESET}"
+        (( STREAK > 1 )) && printf "  ${YELLOW}${BOLD}${STREAK}× STREAK!${RESET}"
+        printf "\n\n"
+        printf "  ${WHITE}+%d points${RESET}\n\n" "$earned"
+        printf "  ${CYAN}Solution:${RESET} ${WHITE}%s${RESET}\n" "$answer"
+
+        if (( SCORE >= LEVEL * 100 )); then
+            LEVEL=$(( LEVEL + 1 ))
+            echo
+            printf "  ${MAGENTA}${BOLD}★  LEVEL UP! You are now Level %d  ★${RESET}\n" "$LEVEL"
+        fi
+        press_enter
+        return 0
+    else
+        STREAK=0
+        header
+        printf "  ${RED}${BOLD}✗  Not quite.${RESET}\n\n"
+        printf "  ${CYAN}Repo state after your attempt:${RESET}\n\n"
+        show_log "$arena"
+        echo
+        show_status "$arena"
+        echo
+        printf "  ${YELLOW}Answer was:${RESET} ${WHITE}%s${RESET}\n" "$answer"
+        press_enter
+        return 1
+    fi
+}
+
+# ── Lessons ───────────────────────────────────────────────────────────────────
+
+lesson_git_basics() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 1: Git Basics (ProGit Ch. 2) ──${RESET}"
+    echo
+    printf "  The core Git workflow:\n\n"
+    printf "  ${CYAN}git init${RESET}              initialize a new repo\n"
+    printf "  ${CYAN}git status${RESET}            show working tree status\n"
+    printf "  ${CYAN}git add <file>${RESET}        stage a file\n"
+    printf "  ${CYAN}git add .${RESET}             stage all changes\n"
+    printf "  ${CYAN}git commit -m 'msg'${RESET}   commit staged snapshot\n"
+    printf "  ${CYAN}git log --oneline${RESET}     compact commit history\n"
+    printf "  ${CYAN}git diff${RESET}              unstaged changes\n"
+    printf "  ${CYAN}git diff --staged${RESET}     staged vs last commit\n"
+    echo
+    press_enter
+
+    # Challenge 1: stage and commit a new file
+    local a1; a1=$(new_arena)
+    printf 'Hello, Git!\n' > "$a1/hello.txt"
+
+    run_git_challenge \
+        "Make your first commit" \
+        "A file 'hello.txt' exists but is untracked.\nStage it and commit it with the message: \"initial commit\"" \
+        "$a1" \
+        'git log --oneline | grep -q "initial commit"' \
+        "git add hello.txt && git commit -m \"initial commit\"" \
+        "git add hello.txt  &&  git commit -m \"initial commit\"" \
+        15
+
+    # Challenge 2: stage only one of two files
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "readme.txt" "project readme" "first commit"
+    printf 'feature code\n' > "$a2/feature.js"
+    printf 'temp notes\n'   > "$a2/scratch.txt"
+
+    run_git_challenge \
+        "Selective staging" \
+        "Two untracked files exist: 'feature.js' and 'scratch.txt'.\nCommit only 'feature.js' with the message \"add feature\".\nLeave 'scratch.txt' untracked." \
+        "$a2" \
+        'git log --oneline | grep -q "add feature" && git status --short | grep -q "scratch.txt"' \
+        "git add feature.js && git commit -m \"add feature\"" \
+        "git add feature.js  &&  git commit -m \"add feature\"" \
+        20
+
+    # Challenge 3: view staged diff then commit
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "app.py" "print('hello')" "init"
+    printf "print('hello')\nprint('world')\n" > "$a3/app.py"
+    git -C "$a3" add app.py
+
+    run_git_challenge \
+        "Commit a staged change" \
+        "'app.py' has already been staged with a new line added.\nCommit it with the message \"add world\"." \
+        "$a3" \
+        'git log --oneline | grep -q "add world"' \
+        "git commit -m \"add world\"" \
+        "git commit -m \"add world\"" \
+        10
+
+    # Challenge 4: git log --oneline --graph --all
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "a.txt" "a" "commit A"
+    arena_commit "$a4" "b.txt" "b" "commit B"
+    arena_commit "$a4" "c.txt" "c" "commit C"
+
+    run_git_challenge \
+        "Explore the log" \
+        "This repo has 3 commits. View the log in oneline+graph format,\nthen create a file 'notes.txt' with the content \"done\" and commit it\nwith the message \"add notes\"." \
+        "$a4" \
+        'git log --oneline | grep -q "add notes"' \
+        "git log --oneline --graph && echo done > notes.txt && git add notes.txt && git commit -m \"add notes\"" \
+        "git log --oneline --graph  →  then add+commit notes.txt" \
+        15
+}
+
+lesson_undoing() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 2: Undoing Things (ProGit Ch. 2.4) ──${RESET}"
+    echo
+    printf "  Ways to undo in Git:\n\n"
+    printf "  ${CYAN}git commit --amend${RESET}           fix last commit (msg or files)\n"
+    printf "  ${CYAN}git restore --staged <file>${RESET}  unstage a file (keep changes)\n"
+    printf "  ${CYAN}git restore <file>${RESET}           discard working dir changes\n"
+    printf "  ${CYAN}git reset HEAD~1${RESET}             undo last commit, keep changes staged\n"
+    printf "  ${CYAN}git reset --hard HEAD~1${RESET}      undo last commit, discard changes\n"
+    printf "  ${CYAN}git revert <sha>${RESET}             new commit that undoes a commit\n"
+    echo
+    printf "  ${BOLD}Rule of thumb:${RESET} never rewrite history that has been pushed.\n"
+    printf "  Use ${CYAN}git revert${RESET} for public commits, ${CYAN}reset${RESET} for local ones.\n"
+    echo
+    press_enter
+
+    # Challenge 1: amend commit message
+    local a1; a1=$(new_arena)
+    arena_commit "$a1" "file.txt" "content" "typo in mesage"
+
+    run_git_challenge \
+        "Amend the commit message" \
+        "The last commit has a typo: \"typo in mesage\".\nFix it to read exactly: \"fix: correct message\"" \
+        "$a1" \
+        'git log --oneline -1 | grep -q "fix: correct message"' \
+        "git commit --amend -m \"fix: correct message\"" \
+        "git commit --amend -m \"fix: correct message\"" \
+        20
+
+    # Challenge 2: unstage a file
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "main.py" "main" "init"
+    printf 'debug stuff\n' > "$a2/debug.py"
+    git -C "$a2" add debug.py
+
+    run_git_challenge \
+        "Unstage a file" \
+        "'debug.py' was accidentally staged.\nUnstage it (keep the file, just remove it from staging area)." \
+        "$a2" \
+        'git status --short | grep -q "^?? debug.py"' \
+        "git restore --staged debug.py" \
+        "git restore --staged debug.py  (or: git reset HEAD debug.py)" \
+        15
+
+    # Challenge 3: discard working directory change
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "config.txt" "host=localhost" "init"
+    printf 'host=BROKEN\n' > "$a3/config.txt"
+
+    run_git_challenge \
+        "Discard working directory changes" \
+        "'config.txt' was edited and now contains \"host=BROKEN\".\nDiscard the change and restore it to the last committed state." \
+        "$a3" \
+        'grep -q "host=localhost" config.txt' \
+        "git restore config.txt" \
+        "git restore config.txt  (or: git checkout -- config.txt)" \
+        15
+
+    # Challenge 4: undo last commit with reset
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "a.txt" "a" "first"
+    arena_commit "$a4" "b.txt" "oops" "accidental commit"
+
+    run_git_challenge \
+        "Undo the last commit (keep changes)" \
+        "The last commit \"accidental commit\" should not have been made.\nUndo it but keep the changes staged so you can re-commit later." \
+        "$a4" \
+        '[[ $(git log --oneline | wc -l | tr -d " ") -eq 1 ]] && git diff --cached | grep -q "oops"' \
+        "git reset --soft HEAD~1  (keeps changes staged)" \
+        "git reset --soft HEAD~1" \
+        25
+}
+
+lesson_branching() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 3: Branching (ProGit Ch. 3) ──${RESET}"
+    echo
+    printf "  Git branches are cheap, lightweight pointers to commits.\n\n"
+    printf "  ${CYAN}git branch <name>${RESET}          create a branch\n"
+    printf "  ${CYAN}git switch <name>${RESET}           switch to a branch\n"
+    printf "  ${CYAN}git switch -c <name>${RESET}        create and switch in one step\n"
+    printf "  ${CYAN}git branch${RESET}                  list local branches\n"
+    printf "  ${CYAN}git branch -d <name>${RESET}        delete a branch (safe)\n"
+    printf "  ${CYAN}git merge <branch>${RESET}          merge branch into current\n"
+    printf "  ${CYAN}git log --all --graph${RESET}       visualize all branches\n"
+    echo
+    press_enter
+
+    # Challenge 1: create and switch to a branch
+    local a1; a1=$(new_arena)
+    arena_commit "$a1" "main.txt" "main content" "initial commit"
+
+    run_git_challenge \
+        "Create and switch to a feature branch" \
+        "Create a new branch called 'feature' and switch to it.\nYour HEAD should point to 'feature' when done." \
+        "$a1" \
+        'git branch --show-current | grep -qx "feature"' \
+        "git switch -c feature  (or: git checkout -b feature)" \
+        "git switch -c feature" \
+        15
+
+    # Challenge 2: commit on a branch
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "main.txt" "main" "initial commit"
+    git -C "$a2" switch -c feature -q
+
+    run_git_challenge \
+        "Commit on a feature branch" \
+        "You are on branch 'feature'.\nCreate a file 'feature.txt' with content \"new feature\" and commit it\nwith the message \"add feature\"." \
+        "$a2" \
+        'git log --oneline | grep -q "add feature" && [[ $(git branch --show-current) == "feature" ]]' \
+        "echo 'new feature' > feature.txt && git add feature.txt && git commit -m \"add feature\"" \
+        "echo 'new feature' > feature.txt && git add feature.txt && git commit -m \"add feature\"" \
+        20
+
+    # Challenge 3: fast-forward merge
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "main.txt" "main" "initial commit"
+    git -C "$a3" switch -c feature -q
+    arena_commit "$a3" "feature.txt" "new feature" "add feature"
+    git -C "$a3" switch main -q
+
+    run_git_challenge \
+        "Fast-forward merge" \
+        "Branch 'feature' has one commit ahead of 'main'.\nMerge 'feature' into 'main' (you are already on main)." \
+        "$a3" \
+        'git log --oneline | grep -q "add feature"' \
+        "git merge feature" \
+        "git merge feature" \
+        20
+
+    # Challenge 4: three-way merge
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "readme.txt" "readme" "initial commit"
+    git -C "$a4" switch -c feature -q
+    arena_commit "$a4" "feature.txt" "feature work" "feature work"
+    git -C "$a4" switch main -q
+    arena_commit "$a4" "hotfix.txt" "hotfix" "hotfix on main"
+
+    run_git_challenge \
+        "Three-way merge" \
+        "Both 'main' and 'feature' have diverged (each has a unique commit).\nMerge 'feature' into 'main'. This will be a merge commit." \
+        "$a4" \
+        'git log --oneline | grep -q "feature work"' \
+        "git merge feature  (creates a merge commit)" \
+        "git merge feature" \
+        25
+
+    # Challenge 5: delete a merged branch
+    local a5; a5=$(new_arena)
+    arena_commit "$a5" "main.txt" "main" "initial"
+    git -C "$a5" switch -c done-branch -q
+    arena_commit "$a5" "x.txt" "x" "branch commit"
+    git -C "$a5" switch main -q
+    git -C "$a5" merge done-branch -q --no-edit
+
+    run_git_challenge \
+        "Delete a merged branch" \
+        "Branch 'done-branch' has been merged into main.\nSafely delete it." \
+        "$a5" \
+        '! git branch | grep -q "done-branch"' \
+        "git branch -d done-branch" \
+        "git branch -d done-branch" \
+        10
+}
+
+lesson_rebasing() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 4: Rebasing (ProGit Ch. 3.6) ──${RESET}"
+    echo
+    printf "  Rebasing replays commits on top of another base:\n\n"
+    printf "  ${CYAN}git rebase <branch>${RESET}         rebase current branch onto branch\n"
+    printf "  ${CYAN}git rebase main${RESET}             bring branch up to date with main\n"
+    printf "  ${CYAN}git rebase -i HEAD~N${RESET}        interactive rebase: last N commits\n"
+    printf "    ${DIM}pick${RESET}   = keep commit as-is\n"
+    printf "    ${DIM}reword${RESET} = keep commit, edit message\n"
+    printf "    ${DIM}squash${RESET} = meld into previous commit\n"
+    printf "    ${DIM}fixup${RESET}  = like squash, discard this message\n"
+    printf "    ${DIM}drop${RESET}   = remove commit entirely\n\n"
+    printf "  ${BOLD}Golden rule:${RESET} never rebase commits that exist outside your repo.\n"
+    echo
+    press_enter
+
+    # Challenge 1: basic rebase
+    local a1; a1=$(new_arena)
+    arena_commit "$a1" "base.txt" "base" "base commit"
+    git -C "$a1" switch -c feature -q
+    arena_commit "$a1" "feat.txt" "feat" "feature work"
+    git -C "$a1" switch main -q
+    arena_commit "$a1" "main2.txt" "m2" "main progress"
+    git -C "$a1" switch feature -q
+
+    run_git_challenge \
+        "Rebase feature onto main" \
+        "You are on branch 'feature'. Branch 'main' has moved forward.\nRebase 'feature' onto 'main' so it starts from main's tip." \
+        "$a1" \
+        'git log --oneline | grep -q "main progress" && git log --oneline | grep -q "feature work"' \
+        "git rebase main" \
+        "git rebase main" \
+        25
+
+    # Challenge 2: interactive squash (use GIT_SEQUENCE_EDITOR)
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "f.txt" "v1" "init"
+    arena_commit "$a2" "f.txt" "v2" "wip: step 1"
+    arena_commit "$a2" "f.txt" "v3" "wip: step 2"
+    arena_commit "$a2" "f.txt" "v4" "wip: step 3"
+
+    run_git_challenge \
+        "Squash WIP commits into one" \
+        "The last 3 commits are all 'wip:' commits that should be one.\nUse interactive rebase to squash them into a single commit.\nThe final commit message should be \"complete feature\".\n\n${DIM}Tip: git rebase -i HEAD~3  then change 2nd and 3rd 'pick' to 'squash'${RESET}" \
+        "$a2" \
+        '[[ $(git log --oneline | wc -l | tr -d " ") -eq 2 ]]' \
+        "git rebase -i HEAD~3  →  squash/fixup the 3 wip commits" \
+        "git rebase -i HEAD~3  (squash last 3 into 1)" \
+        35
+}
+
+lesson_remotes() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 5: Remote Repositories (ProGit Ch. 2.5) ──${RESET}"
+    echo
+    printf "  Working with remotes:\n\n"
+    printf "  ${CYAN}git remote add <name> <url>${RESET}    add a remote\n"
+    printf "  ${CYAN}git remote -v${RESET}                  list remotes with URLs\n"
+    printf "  ${CYAN}git remote rename <old> <new>${RESET}  rename a remote\n"
+    printf "  ${CYAN}git remote remove <name>${RESET}       remove a remote\n"
+    printf "  ${CYAN}git fetch <remote>${RESET}             download, don't merge\n"
+    printf "  ${CYAN}git pull${RESET}                       fetch + merge (or rebase)\n"
+    printf "  ${CYAN}git push <remote> <branch>${RESET}     upload branch to remote\n"
+    printf "  ${CYAN}git push -u origin main${RESET}        push and set upstream\n"
+    echo
+    printf "  ${DIM}In these exercises the 'remote' is another local directory.${RESET}\n"
+    echo
+    press_enter
+
+    # Challenge 1: add a remote
+    local a1; a1=$(new_arena)
+    local remote1; remote1=$(new_arena)
+    arena_commit "$a1" "main.txt" "local" "initial"
+
+    run_git_challenge \
+        "Add a remote called 'origin'" \
+        "Add the following path as a remote named 'origin':\n  ${CYAN}${remote1}${RESET}" \
+        "$a1" \
+        "git remote | grep -qx 'origin'" \
+        "git remote add origin <path>" \
+        "git remote add origin ${remote1}" \
+        15
+
+    # Challenge 2: fetch from a remote
+    local upstream; upstream=$(new_arena)
+    arena_commit "$upstream" "upstream.txt" "upstream data" "upstream commit"
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "local.txt" "local" "local init"
+    git -C "$a2" remote add origin "$upstream"
+
+    run_git_challenge \
+        "Fetch from origin" \
+        "A remote called 'origin' is configured.\nFetch its commits (don't merge). After fetching,\n'origin/main' (or 'origin/master') should be visible in the log." \
+        "$a2" \
+        'git log --all --oneline | grep -q "upstream commit"' \
+        "git fetch origin" \
+        "git fetch origin" \
+        20
+
+    # Challenge 3: rename remote
+    local a3; a3=$(new_arena)
+    local remote3; remote3=$(new_arena)
+    arena_commit "$a3" "f.txt" "x" "init"
+    git -C "$a3" remote add upstream "$remote3"
+
+    run_git_challenge \
+        "Rename a remote" \
+        "There is a remote called 'upstream'. Rename it to 'backup'." \
+        "$a3" \
+        'git remote | grep -qx "backup" && ! git remote | grep -qx "upstream"' \
+        "git remote rename upstream backup" \
+        "git remote rename upstream backup" \
+        15
+}
+
+lesson_stashing() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 6: Stashing (ProGit Ch. 7.3) ──${RESET}"
+    echo
+    printf "  Stash saves dirty working directory state temporarily:\n\n"
+    printf "  ${CYAN}git stash${RESET}              stash uncommitted changes\n"
+    printf "  ${CYAN}git stash push -m 'msg'${RESET} stash with a description\n"
+    printf "  ${CYAN}git stash list${RESET}         list all stashes\n"
+    printf "  ${CYAN}git stash pop${RESET}          apply latest stash and drop it\n"
+    printf "  ${CYAN}git stash apply${RESET}        apply latest stash (keep in list)\n"
+    printf "  ${CYAN}git stash drop${RESET}         delete the latest stash\n"
+    printf "  ${CYAN}git stash branch <name>${RESET} create branch from stash\n"
+    echo
+    press_enter
+
+    # Challenge 1: stash and switch branch
+    local a1; a1=$(new_arena)
+    arena_commit "$a1" "main.txt" "stable" "stable commit"
+    git -C "$a1" switch -c feature -q
+    printf 'work in progress\n' > "$a1/wip.txt"
+    git -C "$a1" add wip.txt
+
+    run_git_challenge \
+        "Stash work in progress" \
+        "You are on branch 'feature' with staged changes to 'wip.txt'.\nStash the changes (so the working tree is clean),\nthen switch to 'main'." \
+        "$a1" \
+        '[[ $(git branch --show-current) == "main" ]] && git stash list | grep -q "stash@{0}"' \
+        "git stash  &&  git switch main" \
+        "git stash  &&  git switch main" \
+        20
+
+    # Challenge 2: pop a stash
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "app.txt" "v1" "initial"
+    printf 'new feature code\n' > "$a2/feature.txt"
+    git -C "$a2" stash push -q -m "feature wip"
+
+    run_git_challenge \
+        "Pop a stash" \
+        "There is one stash saved: 'feature wip'.\nPop it to restore the working directory changes." \
+        "$a2" \
+        '[[ -f feature.txt ]] && git stash list | wc -l | grep -q "^0$"' \
+        "git stash pop" \
+        "git stash pop" \
+        15
+
+    # Challenge 3: stash with untracked files
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "base.txt" "base" "init"
+    printf 'tracked edit\n' > "$a3/base.txt"
+    printf 'untracked new file\n' > "$a3/new.txt"
+
+    run_git_challenge \
+        "Stash including untracked files" \
+        "There are changes to 'base.txt' AND a new untracked 'new.txt'.\nStash both (including the untracked file)." \
+        "$a3" \
+        'git stash list | grep -q "stash@{0}" && ! [[ -f new.txt ]]' \
+        "git stash -u  (the -u flag includes untracked files)" \
+        "git stash -u" \
+        25
+}
+
+lesson_tagging() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 7: Tagging (ProGit Ch. 2.6) ──${RESET}"
+    echo
+    printf "  Tags mark specific points in history (e.g., releases):\n\n"
+    printf "  ${CYAN}git tag${RESET}                    list all tags\n"
+    printf "  ${CYAN}git tag v1.0${RESET}               create lightweight tag at HEAD\n"
+    printf "  ${CYAN}git tag -a v1.0 -m 'msg'${RESET}  create annotated tag\n"
+    printf "  ${CYAN}git tag -a v1.0 <sha>${RESET}      tag a specific past commit\n"
+    printf "  ${CYAN}git show v1.0${RESET}              show tag + commit info\n"
+    printf "  ${CYAN}git tag -d v1.0${RESET}            delete a tag locally\n"
+    printf "  ${CYAN}git push origin v1.0${RESET}       push a specific tag\n"
+    printf "  ${CYAN}git push origin --tags${RESET}     push all tags\n\n"
+    printf "  ${BOLD}Annotated vs lightweight:${RESET}\n"
+    printf "  Annotated tags (${CYAN}-a${RESET}) store tagger, date, message — preferred for releases.\n"
+    printf "  Lightweight tags are just a named pointer — for private use.\n"
+    echo
+    press_enter
+
+    # Challenge 1: create annotated tag
+    local a1; a1=$(new_arena)
+    arena_commit "$a1" "app.txt" "v1 code" "initial release"
+
+    run_git_challenge \
+        "Tag a release" \
+        "Create an annotated tag named 'v1.0.0' with message \"first release\"." \
+        "$a1" \
+        'git tag -l | grep -qx "v1.0.0" && git cat-file -t v1.0.0 | grep -q "tag"' \
+        "git tag -a v1.0.0 -m \"first release\"" \
+        "git tag -a v1.0.0 -m \"first release\"" \
+        20
+
+    # Challenge 2: tag a past commit
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "v1.txt" "v1" "v1 release"
+    arena_commit "$a2" "v2.txt" "v2" "v2 work"
+    arena_commit "$a2" "v3.txt" "v3" "v3 work"
+
+    run_git_challenge \
+        "Tag a past commit" \
+        "You forgot to tag the 'v1 release' commit.\nCreate a lightweight tag 'v1.0' on that commit (not HEAD).\n\n${DIM}Tip: git log --oneline to find the SHA, then: git tag v1.0 <sha>${RESET}" \
+        "$a2" \
+        'git log --oneline --decorate | grep "v1 release" | grep -q "tag: v1.0"' \
+        "git log --oneline  →  git tag v1.0 <sha-of-v1-release>" \
+        "git log --oneline  →  git tag v1.0 <sha>" \
+        25
+
+    # Challenge 3: delete a tag
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "x.txt" "x" "commit"
+    git -C "$a3" tag -a bad-tag -m "wrong"
+
+    run_git_challenge \
+        "Delete a tag" \
+        "There is a tag 'bad-tag' that should not exist. Delete it." \
+        "$a3" \
+        '! git tag -l | grep -q "bad-tag"' \
+        "git tag -d bad-tag" \
+        "git tag -d bad-tag" \
+        10
+}
+
+lesson_git_tools() {
+    header
+    center "${BOLD}${YELLOW}── LESSON 8: Git Tools (ProGit Ch. 7) ──${RESET}"
+    echo
+    printf "  Advanced tools from chapter 7:\n\n"
+    printf "  ${CYAN}git cherry-pick <sha>${RESET}      copy a commit onto current branch\n"
+    printf "  ${CYAN}git reflog${RESET}                 history of where HEAD has been\n"
+    printf "  ${CYAN}git bisect start${RESET}           binary search for a bad commit\n"
+    printf "  ${CYAN}git shortlog -sn${RESET}           summarize commits by author\n"
+    printf "  ${CYAN}git blame <file>${RESET}           show who last changed each line\n"
+    printf "  ${CYAN}git grep 'pattern'${RESET}         search working tree\n"
+    printf "  ${CYAN}git clean -fd${RESET}              remove untracked files/dirs\n"
+    echo
+    printf "  Revision selection:\n\n"
+    printf "  ${CYAN}HEAD~1${RESET}    one commit before HEAD\n"
+    printf "  ${CYAN}HEAD~3${RESET}    three commits before HEAD\n"
+    printf "  ${CYAN}HEAD^${RESET}     first parent of HEAD (same as HEAD~1)\n"
+    printf "  ${CYAN}HEAD^2${RESET}    second parent (for merge commits)\n"
+    printf "  ${CYAN}main..feature${RESET}   commits in feature not in main\n"
+    echo
+    press_enter
+
+    # Challenge 1: cherry-pick
+    local a1; a1=$(new_arena)
+    arena_commit "$a1" "base.txt" "base" "base commit"
+    git -C "$a1" switch -c experiment -q
+    arena_commit "$a1" "gold.txt" "golden fix" "the golden fix"
+    arena_commit "$a1" "noise.txt" "noise" "noise commit"
+    git -C "$a1" switch main -q
+
+    run_git_challenge \
+        "Cherry-pick one commit" \
+        "Branch 'experiment' has two commits.\nCherry-pick only \"the golden fix\" commit onto main.\n\n${DIM}Tip: git log experiment --oneline  to find its SHA${RESET}" \
+        "$a1" \
+        'git log --oneline | grep -q "the golden fix" && ! [[ -f noise.txt ]]' \
+        "git log experiment --oneline  →  git cherry-pick <sha-of-golden-fix>" \
+        "git log experiment --oneline  →  git cherry-pick <sha>" \
+        30
+
+    # Challenge 2: use reflog to recover
+    local a2; a2=$(new_arena)
+    arena_commit "$a2" "important.txt" "important data" "important commit"
+    arena_commit "$a2" "other.txt" "other" "other commit"
+    local lost_sha; lost_sha=$(git -C "$a2" rev-parse HEAD~1)
+    git -C "$a2" reset --hard HEAD -q  # make sure we're stable first
+    git -C "$a2" reset --hard HEAD~1 -q  # accidentally lose "other commit"
+
+    run_git_challenge \
+        "Recover a lost commit via reflog" \
+        "A commit was lost with 'git reset --hard'.\nUse 'git reflog' to find it, then restore it.\nAfter recovery, 'other commit' should appear in the log." \
+        "$a2" \
+        'git log --oneline | grep -q "other commit"' \
+        "git reflog  →  find the SHA of 'other commit'  →  git reset --hard <sha>" \
+        "git reflog  →  git reset --hard <sha-of-other-commit>" \
+        35
+
+    # Challenge 3: clean untracked files
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "main.txt" "main" "init"
+    mkdir -p "$a3/build"
+    printf 'artifact\n'    > "$a3/build/output.o"
+    printf 'temp\n'        > "$a3/tmp_file.log"
+    printf 'temp2\n'       > "$a3/another.log"
+
+    run_git_challenge \
+        "Clean untracked files and directories" \
+        "The working directory has untracked build artifacts.\nRemove all untracked files and directories (keep tracked files)." \
+        "$a3" \
+        '[[ -f main.txt ]] && ! [[ -f tmp_file.log ]] && ! [[ -d build ]]' \
+        "git clean -fd  (-f = force, -d = include directories)" \
+        "git clean -fd" \
+        20
+}
+
+# ── Random challenge pool ─────────────────────────────────────────────────────
+
+random_challenge() {
+    local r=$(( RANDOM % 8 ))
+    case $r in
+        0)
+            local a; a=$(new_arena)
+            arena_commit "$a" "f.txt" "v1" "first commit"
+            arena_commit "$a" "f.txt" "v2" "second commit"
+            arena_commit "$a" "f.txt" "v3" "third commit"
+            run_git_challenge \
+                "Show changes in second commit" \
+                "Use 'git show' to inspect the second commit (HEAD~1).\nThen create a file 'summary.txt' with content \"done\" and commit it." \
+                "$a" \
+                'git log --oneline | grep -q "summary"' \
+                "git show HEAD~1  →  echo done > summary.txt && git add . && git commit -m \"summary\"" \
+                "git show HEAD~1" \
+                15
+            ;;
+        1)
+            local a; a=$(new_arena)
+            arena_commit "$a" "app.txt" "app v1" "init"
+            git -C "$a" switch -c feature -q
+            arena_commit "$a" "app.txt" "app v2 feat" "feature update"
+            git -C "$a" switch main -q
+            run_git_challenge \
+                "See what's different between branches" \
+                "Use 'git diff main..feature' to see what feature has that main doesn't.\nThen merge feature into main." \
+                "$a" \
+                'git log --oneline | grep -q "feature update"' \
+                "git diff main..feature  →  git merge feature" \
+                "git diff main..feature  →  git merge feature" \
+                20
+            ;;
+        2)
+            local a; a=$(new_arena)
+            arena_commit "$a" "readme.md" "# Project" "init"
+            printf '# Project\n\nA great project.\n' > "$a/readme.md"
+            git -C "$a" add readme.md
+            run_git_challenge \
+                "Check staged diff before committing" \
+                "Changes to 'readme.md' are staged.\nView the staged diff (git diff --staged),\nthen commit with message \"update readme\"." \
+                "$a" \
+                'git log --oneline | grep -q "update readme"' \
+                "git diff --staged  →  git commit -m \"update readme\"" \
+                "git diff --staged  →  git commit -m \"update readme\"" \
+                15
+            ;;
+        3)
+            local a; a=$(new_arena)
+            arena_commit "$a" "a.txt" "a" "commit A"
+            git -C "$a" switch -c side -q
+            arena_commit "$a" "b.txt" "b" "commit B on side"
+            git -C "$a" switch main -q
+            arena_commit "$a" "c.txt" "c" "commit C on main"
+            git -C "$a" switch side -q
+            run_git_challenge \
+                "Rebase side onto main" \
+                "You are on branch 'side'. Main has moved on.\nRebase side onto main so 'commit B on side' replays after main's latest." \
+                "$a" \
+                'git log --oneline | grep -q "commit C on main" && git log --oneline | grep -q "commit B on side"' \
+                "git rebase main" \
+                "git rebase main" \
+                25
+            ;;
+        4)
+            local a; a=$(new_arena)
+            arena_commit "$a" "f.txt" "1" "v1"
+            arena_commit "$a" "f.txt" "2" "v2"
+            arena_commit "$a" "f.txt" "3" "v3"
+            arena_commit "$a" "f.txt" "4" "v4"
+            run_git_challenge \
+                "View commits in a range" \
+                "Show commits from the last 3 (HEAD~3..HEAD) using git log.\nThen tag HEAD as 'v1.0' (lightweight)." \
+                "$a" \
+                'git tag -l | grep -qx "v1.0"' \
+                "git log HEAD~3..HEAD --oneline  →  git tag v1.0" \
+                "git log HEAD~3..HEAD --oneline  →  git tag v1.0" \
+                20
+            ;;
+        5)
+            local a; a=$(new_arena)
+            arena_commit "$a" "main.txt" "main" "init"
+            printf 'WIP stuff\n' > "$a/wip.txt"
+            printf 'more WIP\n' > "$a/wip2.txt"
+            git -C "$a" add wip.txt wip2.txt
+            run_git_challenge \
+                "Stash, switch, and pop" \
+                "Two WIP files are staged. Stash them, switch to a new branch 'hotfix',\ncreate 'fix.txt' with content \"fix\" and commit it as \"hotfix\",\nthen switch back to main and pop your stash." \
+                "$a" \
+                '[[ $(git branch --show-current) == "main" ]] && git stash list | wc -l | grep -q "^0$" && git log --all --oneline | grep -q "hotfix"' \
+                "git stash && git switch -c hotfix && echo fix > fix.txt && git add . && git commit -m hotfix && git switch main && git stash pop" \
+                "git stash  →  git switch -c hotfix  →  commit  →  git switch main  →  git stash pop" \
+                35
+            ;;
+        6)
+            local a; a=$(new_arena)
+            arena_commit "$a" "f.txt" "v1" "init"
+            arena_commit "$a" "f.txt" "v2" "wip 1"
+            arena_commit "$a" "f.txt" "v3" "wip 2"
+            run_git_challenge \
+                "Fixup: amend a past commit" \
+                "There are 3 commits. The last two are 'wip 1' and 'wip 2'.\nSquash them into one commit. The final log should show 2 commits." \
+                "$a" \
+                '[[ $(git log --oneline | wc -l | tr -d " ") -eq 2 ]]' \
+                "git rebase -i HEAD~2  →  change second 'pick' to 'fixup'" \
+                "git rebase -i HEAD~2  (fixup/squash)" \
+                30
+            ;;
+        7)
+            local a; a=$(new_arena)
+            arena_commit "$a" "code.sh" "#!/bin/bash\necho hello" "init"
+            arena_commit "$a" "code.sh" "#!/bin/bash\necho hello\necho world" "add world"
+            printf '#!/bin/bash\necho hello\necho world\n# TODO: add tests\n' > "$a/code.sh"
+            run_git_challenge \
+                "View blame and commit with context" \
+                "Run 'git blame code.sh' to see who authored each line.\nThen stage and commit the current changes with message \"add todo\"." \
+                "$a" \
+                'git log --oneline | grep -q "add todo"' \
+                "git blame code.sh  →  git add code.sh && git commit -m \"add todo\"" \
+                "git blame code.sh  →  git add . && git commit -m \"add todo\"" \
+                20
+            ;;
+    esac
+}
+
+# ── Quick reference ───────────────────────────────────────────────────────────
+
+quick_reference() {
+    header
+    center "${BOLD}${YELLOW}── QUICK REFERENCE ──${RESET}"
+    echo
+    printf "  ${BOLD}${CYAN}BASICS${RESET}                                ${BOLD}${CYAN}UNDOING${RESET}\n"
+    printf "  ${CYAN}git init${RESET}       initialize repo          ${CYAN}git commit --amend${RESET}     fix last commit\n"
+    printf "  ${CYAN}git add .${RESET}      stage all                ${CYAN}git restore --staged${RESET}   unstage\n"
+    printf "  ${CYAN}git commit -m${RESET}  commit                   ${CYAN}git restore${RESET}            discard changes\n"
+    printf "  ${CYAN}git status${RESET}     working tree status      ${CYAN}git reset HEAD~1${RESET}       undo last commit\n"
+    printf "  ${CYAN}git log${RESET}        show history             ${CYAN}git revert <sha>${RESET}       safe undo\n"
+    printf "  ${CYAN}git diff${RESET}       unstaged changes\n"
+    printf "  ${CYAN}git diff --staged${RESET} staged changes\n"
+    echo
+    printf "  ${BOLD}${CYAN}BRANCHING${RESET}                             ${BOLD}${CYAN}REMOTES${RESET}\n"
+    printf "  ${CYAN}git branch <n>${RESET}  create branch           ${CYAN}git remote add <n> <url>${RESET}\n"
+    printf "  ${CYAN}git switch <n>${RESET}  switch branch           ${CYAN}git fetch${RESET}      download, don't merge\n"
+    printf "  ${CYAN}git switch -c${RESET}   create + switch         ${CYAN}git pull${RESET}       fetch + merge\n"
+    printf "  ${CYAN}git merge <n>${RESET}   merge into current      ${CYAN}git push -u origin${RESET}\n"
+    printf "  ${CYAN}git rebase <n>${RESET}  replay commits          ${CYAN}git clone <url>${RESET}\n"
+    printf "  ${CYAN}git branch -d${RESET}   delete branch\n"
+    echo
+    printf "  ${BOLD}${CYAN}STASH${RESET}                                 ${BOLD}${CYAN}TAGS${RESET}\n"
+    printf "  ${CYAN}git stash${RESET}       save dirty state        ${CYAN}git tag v1.0${RESET}     lightweight\n"
+    printf "  ${CYAN}git stash -u${RESET}    include untracked       ${CYAN}git tag -a v1.0 -m${RESET}  annotated\n"
+    printf "  ${CYAN}git stash list${RESET}  show stashes            ${CYAN}git tag -d v1.0${RESET}  delete tag\n"
+    printf "  ${CYAN}git stash pop${RESET}   apply + remove          ${CYAN}git push --tags${RESET}  push all tags\n"
+    echo
+    printf "  ${BOLD}${CYAN}USEFUL TOOLS${RESET}                          ${BOLD}${CYAN}REVISION SYNTAX${RESET}\n"
+    printf "  ${CYAN}git cherry-pick <sha>${RESET}                  ${CYAN}HEAD~1${RESET}   one before HEAD\n"
+    printf "  ${CYAN}git reflog${RESET}       find lost commits      ${CYAN}HEAD~3${RESET}   three before HEAD\n"
+    printf "  ${CYAN}git blame <file>${RESET} line authorship        ${CYAN}main..feat${RESET} in feat, not main\n"
+    printf "  ${CYAN}git clean -fd${RESET}   remove untracked        ${CYAN}@{u}${RESET}     upstream branch\n"
+    printf "  ${CYAN}git bisect${RESET}       binary search bug\n"
+    echo
+    press_enter
+}
+
+# ── Main menu ─────────────────────────────────────────────────────────────────
+
+show_menu() {
+    header
+    printf "  ${BOLD}${WHITE}LESSONS${RESET}\n\n"
+    printf "  ${CYAN}1${RESET}  Git Basics           ${DIM}init  add  commit  log  diff${RESET}\n"
+    printf "  ${CYAN}2${RESET}  Undoing Things       ${DIM}amend  restore  reset  revert${RESET}\n"
+    printf "  ${CYAN}3${RESET}  Branching            ${DIM}branch  switch  merge${RESET}\n"
+    printf "  ${CYAN}4${RESET}  Rebasing             ${DIM}rebase  rebase -i  squash${RESET}\n"
+    printf "  ${CYAN}5${RESET}  Remote Repositories  ${DIM}remote  fetch  pull  push${RESET}\n"
+    printf "  ${CYAN}6${RESET}  Stashing             ${DIM}stash  pop  apply  branch${RESET}\n"
+    printf "  ${CYAN}7${RESET}  Tagging              ${DIM}tag  -a  -d  --tags${RESET}\n"
+    printf "  ${CYAN}8${RESET}  Git Tools            ${DIM}cherry-pick  reflog  clean  blame${RESET}\n\n"
+    printf "  ${CYAN}r${RESET}  Random Challenge     ${DIM}(grab bag)${RESET}\n"
+    printf "  ${CYAN}?${RESET}  Quick Reference\n"
+    printf "  ${CYAN}q${RESET}  Quit\n\n"
+    printf "  ${DIM}▶ ${RESET}"
+}
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+main() {
+    if ! command -v git &>/dev/null; then
+        printf "${RED}Error: git not found in PATH.${RESET}\n" >&2
+        exit 1
+    fi
+
+    clear_screen
+    echo
+    center "${BOLD}${BLUE}⎇  GIT DOJO  ⎇${RESET}"
+    echo
+    center "${DIM}Practice git. Master version control.${RESET}"
+    echo
+    printf "  How it works:\n\n"
+    printf "  1. Choose a lesson from the menu.\n"
+    printf "  2. Read the challenge — a temporary git repo is set up for you.\n"
+    printf "  3. Press Enter — a shell opens inside the repo.\n"
+    printf "  4. Run git commands to complete the challenge.\n"
+    printf "  5. Type ${CYAN}exit${RESET} when done — your work is checked automatically.\n\n"
+    printf "  ${DIM}Press h before opening the shell to get a hint (half points).${RESET}\n"
+    printf "  ${DIM}Press s to skip a challenge.${RESET}\n"
+    printf "  ${DIM}Lessons are based on Pro Git by Scott Chacon & Ben Straub.${RESET}\n"
+    echo
+    press_enter
+
+    while true; do
+        show_menu
+        local choice
+        read -r choice
+
+        case "$choice" in
+            1) lesson_git_basics ;;
+            2) lesson_undoing ;;
+            3) lesson_branching ;;
+            4) lesson_rebasing ;;
+            5) lesson_remotes ;;
+            6) lesson_stashing ;;
+            7) lesson_tagging ;;
+            8) lesson_git_tools ;;
+            r|R) random_challenge ;;
+            '?') quick_reference ;;
+            q|Q)
+                clear_screen
+                echo
+                center "${BOLD}${YELLOW}Thanks for training at Git Dojo!${RESET}"
+                echo
+                center "Final score:           ${WHITE}${BOLD}${SCORE}${RESET}"
+                center "Challenges completed:  ${WHITE}${BOLD}${CHALLENGES_DONE}${RESET}"
+                center "Hints used:            ${WHITE}${BOLD}${HINTS_USED}${RESET}"
+                center "Level reached:         ${WHITE}${BOLD}${LEVEL}${RESET}"
+                echo
+                center "${DIM}The muscle memory will come. Keep committing.${RESET}"
+                echo
+                exit 0
+                ;;
+            *) ;;
+        esac
+    done
+}
+
+main "$@"
