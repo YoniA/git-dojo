@@ -342,6 +342,36 @@ lesson_undoing() {
         "git reset --soft HEAD~1  (keeps changes staged)" \
         "git reset --soft HEAD~1" \
         25
+
+    # Challenge 5: hard reset — discard commit AND changes
+    local a5; a5=$(new_arena)
+    arena_commit "$a5" "good.txt" "good" "good commit"
+    arena_commit "$a5" "bad.txt" "oops" "accidental commit"
+    printf 'wip edit\n' >> "$a5/good.txt"
+
+    run_git_challenge \
+        "Hard reset — discard commit and changes" \
+        "The last commit \"accidental commit\" should not exist, and\nthe working directory edits to 'good.txt' should also be discarded.\nReset hard to before the accidental commit." \
+        "$a5" \
+        '[[ $(git log --oneline | wc -l | tr -d " ") -eq 1 ]] && ! [[ -f bad.txt ]] && ! grep -q "wip edit" good.txt' \
+        "git reset --hard HEAD~1  (discards commit AND working dir changes)" \
+        "git reset --hard HEAD~1" \
+        25
+
+    # Challenge 6: revert — safe public-commit undo
+    local a6; a6=$(new_arena)
+    arena_commit "$a6" "app.txt" "v1" "initial release"
+    arena_commit "$a6" "bug.txt" "oops" "introduce bug"
+    arena_commit "$a6" "app.txt" "v2" "more work"
+
+    run_git_challenge \
+        "Revert a commit (safe public undo)" \
+        "The commit \"introduce bug\" added 'bug.txt' and should be undone.\nUse git revert to create a new commit that reverses it.\nDo NOT rewrite history — add a revert commit on top.\n\n${DIM}Tip: git log --oneline to find the SHA, then: git revert <sha> --no-edit${RESET}" \
+        "$a6" \
+        '[[ $(git log --oneline | wc -l | tr -d " ") -ge 4 ]] && ! [[ -f bug.txt ]]' \
+        "git log --oneline  →  git revert <sha-of-introduce-bug> --no-edit" \
+        "git log --oneline  →  git revert <sha>" \
+        30
 }
 
 lesson_branching() {
@@ -435,6 +465,27 @@ lesson_branching() {
         "git branch -d done-branch" \
         "git branch -d done-branch" \
         10
+
+    # Challenge 6: resolve a merge conflict
+    local a6; a6=$(new_arena)
+    arena_commit "$a6" "story.txt" "line one" "initial commit"
+    git -C "$a6" switch -c feature -q
+    printf 'line one\nfeature addition\n' > "$a6/story.txt"
+    git -C "$a6" add story.txt
+    git -C "$a6" commit -q -m "feature edit"
+    git -C "$a6" switch main -q
+    printf 'line one\nmain addition\n' > "$a6/story.txt"
+    git -C "$a6" add story.txt
+    git -C "$a6" commit -q -m "main edit"
+
+    run_git_challenge \
+        "Resolve a merge conflict" \
+        "Both 'main' and 'feature' edited the same line of 'story.txt'.\nMerge 'feature' into main — this will conflict.\nResolve the conflict (keep both lines), stage, and complete the merge.\n\n${DIM}Tip: edit story.txt to remove conflict markers, then: git add story.txt && git commit${RESET}" \
+        "$a6" \
+        'git log --oneline | grep -q "feature edit" && [[ -z $(git status --short) ]]' \
+        "git merge feature  →  edit story.txt (remove <<<<, ====, >>>>)  →  git add story.txt && git commit" \
+        "git merge feature  →  resolve conflict  →  git add . && git commit" \
+        35
 }
 
 lesson_rebasing() {
@@ -487,6 +538,35 @@ lesson_rebasing() {
         "git rebase -i HEAD~3  →  squash/fixup the 3 wip commits" \
         "git rebase -i HEAD~3  (squash last 3 into 1)" \
         35
+
+    # Challenge 3: reword a commit message via interactive rebase
+    local a3; a3=$(new_arena)
+    arena_commit "$a3" "f.txt" "v1" "initial commit"
+    arena_commit "$a3" "f.txt" "v2" "bad mesage"
+
+    run_git_challenge \
+        "Reword a commit message" \
+        "The last commit has a typo: \"bad mesage\".\nUse interactive rebase to reword it to \"feat: good message\".\n\n${DIM}Tip: git rebase -i HEAD~1  then change 'pick' to 'reword', save, then edit the message${RESET}" \
+        "$a3" \
+        'git log --oneline -1 | grep -q "feat: good message"' \
+        "git rebase -i HEAD~1  →  change 'pick' to 'reword'  →  save  →  edit message to \"feat: good message\"" \
+        "git rebase -i HEAD~1  (reword)" \
+        25
+
+    # Challenge 4: drop a commit via interactive rebase
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "keep1.txt" "a" "keep this"
+    arena_commit "$a4" "secret.txt" "password=hunter2" "accidentally committed secret"
+    arena_commit "$a4" "keep2.txt" "b" "keep this too"
+
+    run_git_challenge \
+        "Drop a commit from history" \
+        "The commit \"accidentally committed secret\" added a file with credentials.\nUse interactive rebase to drop it entirely from history.\n\n${DIM}Tip: git rebase -i HEAD~2  →  change 'pick' to 'drop' for the secret commit${RESET}" \
+        "$a4" \
+        '! git log --oneline | grep -q "accidentally committed secret" && ! [[ -f secret.txt ]]' \
+        "git rebase -i HEAD~2  →  change 'pick' to 'drop' on the secret commit" \
+        "git rebase -i HEAD~2  (drop)" \
+        30
 }
 
 lesson_remotes() {
@@ -551,6 +631,75 @@ lesson_remotes() {
         "git remote rename upstream backup" \
         "git remote rename upstream backup" \
         15
+
+    # Challenge 4: push to a remote
+    local bare4; bare4="$TMPDIR_GAME/bare_$RANDOM"
+    git init -q --bare "$bare4"
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "app.txt" "hello" "initial commit"
+    git -C "$a4" remote add origin "$bare4"
+
+    run_git_challenge \
+        "Push to a remote" \
+        "A remote called 'origin' is configured but nothing has been pushed yet.\nPush your local 'main' (or 'master') branch to origin." \
+        "$a4" \
+        'git log --remotes --oneline | grep -q "initial commit"' \
+        "git push origin main  (or: git push origin master)" \
+        "git push origin main" \
+        20
+
+    # Challenge 5: push and set upstream tracking (-u)
+    local bare5; bare5="$TMPDIR_GAME/bare_$RANDOM"
+    git init -q --bare "$bare5"
+    local a5; a5=$(new_arena)
+    arena_commit "$a5" "app.txt" "v1" "first commit"
+    git -C "$a5" remote add origin "$bare5"
+
+    run_git_challenge \
+        "Push and set upstream tracking" \
+        "Push your current branch to 'origin' and set it as the upstream\nso future 'git pull'/'git push' work without arguments.\n\n${DIM}Tip: use the -u flag${RESET}" \
+        "$a5" \
+        'git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null | grep -q "origin/"' \
+        "git push -u origin main  (the -u flag sets the upstream)" \
+        "git push -u origin main" \
+        25
+
+    # Challenge 6: pull from a remote
+    local upstream6; upstream6=$(new_arena)
+    arena_commit "$upstream6" "shared.txt" "shared data" "shared commit"
+    local a6; a6=$(new_arena)
+    arena_commit "$a6" "local.txt" "local" "local init"
+    git -C "$a6" remote add origin "$upstream6"
+    git -C "$a6" fetch -q origin
+    # Set up tracking so pull knows what to pull
+    local default_branch; default_branch=$(git -C "$upstream6" rev-parse --abbrev-ref HEAD)
+    git -C "$a6" branch --set-upstream-to="origin/$default_branch" "$(git -C "$a6" rev-parse --abbrev-ref HEAD)" -q 2>/dev/null || true
+    # Add a new commit to upstream after the fetch, so there's something to pull
+    arena_commit "$upstream6" "update.txt" "new update" "upstream update"
+
+    run_git_challenge \
+        "Pull changes from a remote" \
+        "A remote 'origin' has a new commit ('upstream update') that you don't have.\nPull it so your local branch is up to date." \
+        "$a6" \
+        'git log --oneline | grep -q "upstream update"' \
+        "git pull origin  (or: git fetch origin && git merge origin/<branch>)" \
+        "git pull origin" \
+        20
+
+    # Challenge 7: remove a remote
+    local a7; a7=$(new_arena)
+    local remote7; remote7=$(new_arena)
+    arena_commit "$a7" "f.txt" "x" "init"
+    git -C "$a7" remote add old-remote "$remote7"
+
+    run_git_challenge \
+        "Remove a remote" \
+        "There is a remote called 'old-remote' that is no longer needed.\nRemove it." \
+        "$a7" \
+        '! git remote | grep -qx "old-remote"' \
+        "git remote remove old-remote" \
+        "git remote remove old-remote" \
+        10
 }
 
 lesson_stashing() {
@@ -612,6 +761,55 @@ lesson_stashing() {
         'git stash list | grep -q "stash@{0}" && ! [[ -f new.txt ]]' \
         "git stash -u  (the -u flag includes untracked files)" \
         "git stash -u" \
+        25
+
+    # Challenge 4: apply a specific stash without dropping it
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "base.txt" "base" "init"
+    printf 'feature work\n' > "$a4/feature.txt"
+    git -C "$a4" add feature.txt
+    git -C "$a4" stash push -q -m "feature wip"
+    printf 'bugfix work\n' > "$a4/bugfix.txt"
+    git -C "$a4" add bugfix.txt
+    git -C "$a4" stash push -q -m "bugfix wip"
+
+    run_git_challenge \
+        "Apply a stash without removing it" \
+        "There are 2 stashes: stash@{0}='bugfix wip' and stash@{1}='feature wip'.\nApply the 'feature wip' stash (stash@{1}) WITHOUT removing it from the stash list.\n\n${DIM}Tip: git stash apply keeps the stash; git stash pop removes it${RESET}" \
+        "$a4" \
+        '[[ -f feature.txt ]] && git stash list | grep -q "feature wip"' \
+        "git stash apply stash@{1}  (apply keeps the stash in the list)" \
+        "git stash apply stash@{1}" \
+        20
+
+    # Challenge 5: drop a stash
+    local a5; a5=$(new_arena)
+    arena_commit "$a5" "app.txt" "v1" "init"
+    git -C "$a5" stash push -q -m "outdated wip"
+
+    run_git_challenge \
+        "Drop a stash" \
+        "There is a stash 'outdated wip' that is no longer needed.\nDrop it without applying it." \
+        "$a5" \
+        'git stash list | wc -l | tr -d " " | grep -qx "0"' \
+        "git stash drop  (or: git stash drop stash@{0})" \
+        "git stash drop" \
+        15
+
+    # Challenge 6: create a branch from a stash
+    local a6; a6=$(new_arena)
+    arena_commit "$a6" "app.txt" "v1" "init"
+    printf 'new feature\n' > "$a6/feature.txt"
+    git -C "$a6" add feature.txt
+    git -C "$a6" stash push -q -m "feature draft"
+
+    run_git_challenge \
+        "Create a branch from a stash" \
+        "There is a stash 'feature draft' with work that deserves its own branch.\nCreate a new branch called 'feature' from the stash.\nThe stash should be gone and 'feature.txt' should exist on the new branch.\n\n${DIM}Tip: git stash branch <branchname> creates a branch, applies, and drops the stash${RESET}" \
+        "$a6" \
+        '[[ $(git branch --show-current) == "feature" ]] && [[ -f feature.txt ]] && git stash list | wc -l | tr -d " " | grep -qx "0"' \
+        "git stash branch feature  (creates branch, applies stash, drops it)" \
+        "git stash branch feature" \
         25
 }
 
@@ -675,6 +873,40 @@ lesson_tagging() {
         "git tag -d bad-tag" \
         "git tag -d bad-tag" \
         10
+
+    # Challenge 4: inspect a tag with git show
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "app.txt" "v2 code" "v2 release"
+    git -C "$a4" tag -a v2.0 -m "version 2.0 — major update"
+
+    run_git_challenge \
+        "Inspect a tag with git show" \
+        "There is an annotated tag 'v2.0'.\nUse 'git show v2.0' to inspect its message and commit.\nThen create a file 'notes.txt' with content \"reviewed\" and commit it as \"add notes\"." \
+        "$a4" \
+        'git log --oneline | grep -q "add notes"' \
+        "git show v2.0  →  echo reviewed > notes.txt && git add notes.txt && git commit -m \"add notes\"" \
+        "git show v2.0  →  commit notes.txt" \
+        15
+
+    # Challenge 5: push all tags to a remote
+    local bare5t; bare5t="$TMPDIR_GAME/bare_tags_$RANDOM"
+    git init -q --bare "$bare5t"
+    local a5; a5=$(new_arena)
+    arena_commit "$a5" "app.txt" "v1" "initial release"
+    git -C "$a5" tag -a v1.0 -m "first release"
+    git -C "$a5" tag -a v1.1 -m "patch release"
+    git -C "$a5" remote add origin "$bare5t"
+    local tb; tb=$(git -C "$a5" rev-parse --abbrev-ref HEAD)
+    git -C "$a5" push -q origin "$tb"
+
+    run_git_challenge \
+        "Push all tags to a remote" \
+        "There are 2 annotated tags (v1.0, v1.1) that haven't been pushed yet.\nPush all local tags to 'origin'." \
+        "$a5" \
+        'git ls-remote --tags origin | grep -q "v1.0" && git ls-remote --tags origin | grep -q "v1.1"' \
+        "git push origin --tags" \
+        "git push origin --tags" \
+        20
 }
 
 lesson_git_tools() {
@@ -748,6 +980,57 @@ lesson_git_tools() {
         '[[ -f main.txt ]] && ! [[ -f tmp_file.log ]] && ! [[ -d build ]]' \
         "git clean -fd  (-f = force, -d = include directories)" \
         "git clean -fd" \
+        20
+
+    # Challenge 4: git bisect
+    local a4; a4=$(new_arena)
+    arena_commit "$a4" "app.sh" "echo ok" "v1: all good"
+    arena_commit "$a4" "app.sh" "echo ok" "v2: still fine"
+    arena_commit "$a4" "app.sh" "exit 1  # bug" "v3: introduce bug"
+    arena_commit "$a4" "app.sh" "exit 1  # bug" "v4: build on bug"
+    arena_commit "$a4" "app.sh" "exit 1  # bug" "v5: still broken"
+    local good4; good4=$(git -C "$a4" rev-parse HEAD~4)
+
+    run_git_challenge \
+        "Binary search for a bad commit" \
+        "Something broke between an old good commit and HEAD.\nUse git bisect to find which commit introduced the bug.\nThe 'bug' is: app.sh contains 'exit 1'.\n\nAfter bisect identifies the bad commit, run:\n  ${CYAN}git bisect reset${RESET}\n  ${CYAN}git tag bug-here <sha>${RESET}\n\n${DIM}Good commit SHA: ${good4}${RESET}" \
+        "$a4" \
+        'git tag -l | grep -qx "bug-here" && git show bug-here --oneline | grep -q "v3: introduce bug"' \
+        "git bisect start  →  git bisect bad  →  git bisect good ${good4}  →  test each step  →  git bisect reset  →  git tag bug-here <sha>" \
+        "git bisect start && git bisect bad && git bisect good ${good4}" \
+        35
+
+    # Challenge 5: git grep
+    local a5; a5=$(new_arena)
+    arena_commit "$a5" "auth.py" "def login():\n    return True" "add auth"
+    arena_commit "$a5" "app.py" "def main():\n    login()  # TODO: add tests" "add app"
+    arena_commit "$a5" "utils.py" "def helper():\n    pass" "add utils"
+
+    run_git_challenge \
+        "Search the codebase with git grep" \
+        "Use 'git grep TODO' to find which file contains a TODO comment.\nThen remove the TODO line from that file, stage it, and commit as \"remove todo\"." \
+        "$a5" \
+        'git log --oneline | grep -q "remove todo" && ! git grep -q "TODO"' \
+        "git grep TODO  →  edit the file to remove the TODO line  →  git add <file> && git commit -m \"remove todo\"" \
+        "git grep TODO  →  edit file  →  git add && git commit -m \"remove todo\"" \
+        20
+
+    # Challenge 6: git shortlog
+    local a6; a6=$(new_arena)
+    arena_commit "$a6" "a.txt" "a" "init"
+    git -C "$a6" config user.name "Alice"
+    printf 'b\n' > "$a6/b.txt" && git -C "$a6" add b.txt && git -C "$a6" commit -q -m "alice: feature 1"
+    printf 'c\n' > "$a6/c.txt" && git -C "$a6" add c.txt && git -C "$a6" commit -q -m "alice: feature 2"
+    printf 'd\n' > "$a6/d.txt" && git -C "$a6" add d.txt && git -C "$a6" commit -q -m "alice: feature 3"
+    git -C "$a6" config user.name "Git Dojo"
+
+    run_git_challenge \
+        "Summarize commits by author" \
+        "Use 'git shortlog -sn' to see who contributed the most commits.\nThen create a file 'top-contributor.txt' with that person's name and commit it as \"add stats\"." \
+        "$a6" \
+        'git log --oneline | grep -q "add stats" && grep -qi "alice" top-contributor.txt' \
+        "git shortlog -sn  →  echo Alice > top-contributor.txt && git add top-contributor.txt && git commit -m \"add stats\"" \
+        "git shortlog -sn  →  create top-contributor.txt with top author's name" \
         20
 }
 
